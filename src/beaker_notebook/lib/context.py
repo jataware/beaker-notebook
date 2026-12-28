@@ -1025,6 +1025,7 @@ class BeakerContext:
 
         execution_context = get_execution_context() or {}
         outer_parent_context = get_parent_message() or {}
+        context_setup = execution_context.get("type") == "context_setup"
 
         if identities is None:
             identities = []
@@ -1148,8 +1149,12 @@ class BeakerContext:
             @carbon_copy
             async def handle_error(server, target_stream, data):
                 message = JupyterMessage.parse(data)
+                if message.parent_header.get("msg_id") != message_id:
+                    return data
                 content = message.content
                 message_context["error"] = content
+                if context_setup and raise_on_error:
+                    return None if surpress_messages else data
                 logger.error(
                     "Error: %s %s\nTraceback:\n%s",
                     content["ename"],
@@ -1221,6 +1226,13 @@ class BeakerContext:
             await asyncio.sleep(0.2)
             self.beaker_kernel.internal_executions.remove(message_id)
             self.beaker_kernel.debug("execution_end", message_context, parent_header=parent_header)
+            # The IOPub error callback runs separately from the task awaiting setup.
+            # The shell reply also carries the error and can arrive first.
+            if context_setup and raise_on_error:
+                result = message_context["result"]
+                error = message_context["error"] or (result if result.get("status") == "error" else None)
+                if error:
+                    raise ExecutionError(error["ename"], error["evalue"], error.get("traceback", []))
             return message_context
         task = ExecutionTask(coro=execution_coro(), execute_request_msg=execute_request_msg)
         return task

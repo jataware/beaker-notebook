@@ -52,6 +52,7 @@ export interface IActiveContextInfo {
     }
     kernelInfo?: any;
     name?: string;
+    setup_warning?: { id: string; detail: string };
 }
 
 

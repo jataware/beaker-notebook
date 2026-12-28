@@ -3,6 +3,8 @@
         id="beaker-session-container"
         ref="beakerSession"
         @connection-failure="connectionFailure"
+        @iopub-msg="onSetupMessage"
+        @context-changed="showSetupWarning($event.setup_warning)"
     >
         <div id="page" :class="props.pageClass">
             <header>
@@ -103,7 +105,7 @@ import BeakerHeader from '../components/misc/BeakerHeader.vue';
 import Card from 'primevue/card';
 import Toast from 'primevue/toast';
 import { useToast } from 'primevue/usetoast';
-import {BeakerSession as Session} from '@jataware/beaker-client'
+import {BeakerSession as Session, type IActiveContextInfo} from '@jataware/beaker-client'
 import InputText from 'primevue/inputtext';
 import InputGroup from 'primevue/inputgroup';
 import Button from 'primevue/button';
@@ -137,6 +139,24 @@ const showToast = (options: ShowToastOptions) => {
         life,
         severity,
     });
+};
+
+let lastSetupWarningId: string;
+const showSetupWarning = (warning?: IActiveContextInfo['setup_warning']) => {
+    if (!warning || warning.id === lastSetupWarningId) return;
+    lastSetupWarningId = warning.id;
+    showToast({
+        title: 'Context setup procedure failed',
+        detail: warning.detail,
+        severity: 'warn',
+        life: 0,
+    });
+};
+
+const onSetupMessage = (msg) => {
+    if (msg.header.msg_type === "context_setup_warning") {
+        showSetupWarning(msg.content);
+    }
 };
 
 const props = defineProps<{

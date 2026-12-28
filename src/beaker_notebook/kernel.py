@@ -22,7 +22,7 @@ from beaker_notebook.lib.subkernel import BeakerSubkernel
 from beaker_notebook.lib.jupyter_kernel_proxy import InterceptionFilter, JupyterMessage, KernelProxyManager
 from beaker_notebook.lib.utils import (message_handler, LogMessageEncoder, magic,
                         handle_message, get_socket, execution_context, parent_message_context,
-                        ForwardMessage, ensure_async, url_path_join)
+                        ExecutionError, ForwardMessage, ensure_async, url_path_join)
 
 USER_RESPONSE_WAIT_TIME_SECONDS = 100
 
@@ -64,6 +64,7 @@ class BeakerKernel(KernelProxyManager):
     ready: asyncio.Future
     running_actions: dict[str, Awaitable]
     secrets: list[BaseSecret]
+    _setup_warning: dict | None = None
 
     def __init__(self, session_config, kernel_id=None, connection_file=None):
         self.session_config = session_config
@@ -519,7 +520,18 @@ class BeakerKernel(KernelProxyManager):
             "context_info": context_info
         }
         self.context = context_cls(beaker_kernel=self, config=context_config)
-        await self.context.setup(context_info=context_info, parent_header=parent_header)
+        self._setup_warning = None
+        warning = None
+        try:
+            with execution_context(type="context_setup", name=context_name, parent_header=parent_header):
+                await self.context.setup(context_info=context_info, parent_header=parent_header)
+        except ExecutionError as exc:
+            ename, evalue, _ = exc.args
+            detail = f"{ename}: {evalue}"
+            for secret in self.secrets:
+                detail = await secret.ui_message_policy.sanitize(secret=secret, content=detail)
+            logger.warning("Setup procedure failed for context %s: %s", context_name, detail)
+            warning = {"id": str(uuid.uuid4()), "detail": detail}
         subkernel = self.context.subkernel
         kernel_setup_func = getattr(subkernel, "setup", None)
         if kernel_setup_func is not None:
@@ -528,6 +540,12 @@ class BeakerKernel(KernelProxyManager):
         await self.update_connection_file(context={"name": context_name, "config": context_info})
         await self.send_preview(parent_header=parent_header)
         await self.send_kernel_state_info(parent_header=parent_header)
+        if warning:
+            # Keep the warning for notebooks that connect after startup.
+            self._setup_warning = warning
+            self.send_response(
+                "iopub", "context_setup_warning", content=warning, parent_header=parent_header
+            )
 
     async def post_execute(self, queue, message_id, data):
         message = JupyterMessage.parse(data)
@@ -848,6 +866,7 @@ class BeakerKernel(KernelProxyManager):
                 },
                 "info": context_info,
                 "name": context_name,
+                **({"setup_warning": self._setup_warning} if self._setup_warning else {}),
             },
             parent_header=message.header,
         )
